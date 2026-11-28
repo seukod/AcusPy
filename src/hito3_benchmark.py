@@ -14,7 +14,9 @@ todos los tracks: track × variante con ``ΔF_no`` (``track_table``), medias por
 """
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
 import os
 import time
@@ -32,11 +34,16 @@ Runner = Callable[[TrackGroup, float, Optional[float], str], list]
 
 
 def make_runner(engine, pre_processor, post_processor,
-                midi_dir: Optional[Union[str, Path]] = None) -> Runner:
-    """Runner real: ``run_conditions`` con un motor y presets ya cargados."""
+                midi_dir: Optional[Union[str, Path]] = None, quiet: bool = False) -> Runner:
+    """Runner real: ``run_conditions`` con un motor y presets ya cargados.
+
+    ``quiet`` descarta lo que Basic Pitch imprime por stdout (cientos de líneas por track),
+    para que el progreso de la corrida se pueda leer.
+    """
     def runner(tg, start, duration, model):
-        return run_conditions(tg, engine, pre_processor, post_processor, start=start,
-                              duration=duration, model=model, midi_dir=midi_dir)
+        with contextlib.redirect_stdout(io.StringIO()) if quiet else contextlib.nullcontext():
+            return run_conditions(tg, engine, pre_processor, post_processor, start=start,
+                                  duration=duration, model=model, midi_dir=midi_dir)
     return runner
 
 

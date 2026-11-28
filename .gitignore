@@ -10,3 +10,6 @@ notebooks/__marimo__/
 outputs/07_demucs/
 runs/
 **/__marimo__/.
+
+# MIDI generados por el benchmark del Hito 3 (se regeneran; solo CSV, JSON y figuras se versionan)
+results/hito3/midi/
