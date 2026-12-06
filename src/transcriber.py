@@ -90,12 +90,18 @@ class AudioPreProcessor:
 # 2. POST-PROCESAMIENTO SIMBÓLICO (Note / MIDI DSP)
 # ==============================================================================
 
+def _vel_to_127(raw_vel: float) -> int:
+    vel = int(np.round(127 * raw_vel)) if raw_vel <= 1.0 else int(raw_vel)
+    return max(1, min(127, vel))
+
+
 class NotePostProcessor:
     """
     Pipeline de post-procesamiento simbólico que opera sobre los eventos de notas
     y/o el archivo MIDI resultante de Basic Pitch.
     
-    Aplica filtros de reglas acústicas/musicales (duración, tesitura, velocidad).
+    Aplica filtros de reglas acústicas/musicales (duración, tesitura, velocidad,
+    restricción monofónica y limpieza de armónicos de octava/quinta).
     """
     def __init__(
         self,
@@ -104,21 +110,33 @@ class NotePostProcessor:
         min_velocity: Optional[float] = None,
         custom_filter: Optional[Callable[[dict], bool]] = None,
         name: str = "NotePostProcessor",
+        relative_velocity_ratio: Optional[float] = None,
+        monophonic_window_sec: Optional[float] = None,
+        remove_octave_harmonics: bool = False,
     ):
         """
         Args:
             pitch_range: Tupla (pitch_min, pitch_max) en números MIDI (ej. [28, 67] para bajo).
             min_duration_sec: Duración mínima en segundos para descartar notas fantasma (ej. 0.05).
-            min_velocity: Velocidad o confianza mínima para descartar notas tenues (0 a 127).
+            min_velocity: Velocidad o confianza mínima para descartar notas tenues (0 a 127 o 0.0 a 1.0).
             custom_filter: Función que recibe un dict de nota {'onset', 'offset', 'pitch', 'velocity'} 
                            y devuelve True si debe conservarse.
             name: Nombre identificador del post-procesador.
+            relative_velocity_ratio: Umbral adaptativo respecto a la velocidad máxima del track
+                                     (ej. 0.50 descarta notas bajo el 50 % del pico).
+            monophonic_window_sec: Si se define, colapsa ataques dentro de esta ventana (s)
+                                   conservando la nota más fuerte (desempata por menor altura).
+            remove_octave_harmonics: Si es True, elimina notas a +12/+19/+24 semitonos que inician
+                                     mientras suena una nota más grave.
         """
         self.name = name
         self.pitch_range = pitch_range
         self.min_duration_sec = min_duration_sec
         self.min_velocity = min_velocity
         self.custom_filter = custom_filter
+        self.relative_velocity_ratio = relative_velocity_ratio
+        self.monophonic_window_sec = monophonic_window_sec
+        self.remove_octave_harmonics = remove_octave_harmonics
 
     def process(
         self,
@@ -135,6 +153,15 @@ class NotePostProcessor:
         Returns:
             Tupla (filtered_note_events, filtered_midi).
         """
+        thresh_127: Optional[int] = None
+        if self.min_velocity is not None:
+            thresh_127 = _vel_to_127(self.min_velocity) if self.min_velocity <= 1.0 else int(self.min_velocity)
+
+        if self.relative_velocity_ratio is not None and note_events:
+            max_vel_127 = max(_vel_to_127(ev[3]) for ev in note_events)
+            rel_thresh = int(np.round(max_vel_127 * self.relative_velocity_ratio))
+            thresh_127 = rel_thresh if thresh_127 is None else max(thresh_127, rel_thresh)
+
         filtered_events = []
 
         for event in note_events:
@@ -152,14 +179,11 @@ class NotePostProcessor:
                     continue
 
             # Escalar velocidad a rango MIDI estándar [1, 127]
-            vel_127 = int(np.round(127 * velocity)) if velocity <= 1.0 else int(velocity)
-            vel_127 = max(1, min(127, vel_127))
+            vel_127 = _vel_to_127(velocity)
 
-            # Filtro 3: Velocidad mínima
-            if self.min_velocity is not None:
-                thresh_127 = int(np.round(127 * self.min_velocity)) if self.min_velocity <= 1.0 else int(self.min_velocity)
-                if vel_127 < thresh_127:
-                    continue
+            # Filtro 3: Velocidad mínima (absoluta y/o adaptativa)
+            if thresh_127 is not None and vel_127 < thresh_127:
+                continue
 
             # Filtro 4: Función personalizada
             if self.custom_filter is not None:
@@ -173,6 +197,34 @@ class NotePostProcessor:
                     continue
 
             filtered_events.append(event)
+
+        # Filtro 5: Restricción monofónica en ventana de ataque (bajo)
+        if self.monophonic_window_sec is not None and filtered_events:
+            ordered = sorted(filtered_events, key=lambda e: (e[0], -_vel_to_127(e[3]), e[2]))
+            kept = []
+            for ev in ordered:
+                if kept and abs(ev[0] - kept[-1][0]) <= self.monophonic_window_sec:
+                    cur_score = (_vel_to_127(ev[3]), -int(ev[2]))
+                    prev_score = (_vel_to_127(kept[-1][3]), -int(kept[-1][2]))
+                    if cur_score > prev_score:
+                        kept[-1] = ev
+                else:
+                    kept.append(ev)
+            filtered_events = kept
+
+        # Filtro 6: Eliminar armónicos (+12, +19, +24) que inician sobre una nota grave activa
+        if self.remove_octave_harmonics and filtered_events:
+            ordered = sorted(filtered_events, key=lambda e: (e[0], int(e[2])))
+            final = []
+            for ev in ordered:
+                onset, pitch = ev[0], int(ev[2])
+                if any(
+                    k[0] <= onset < k[1] - 0.02 and (pitch - int(k[2])) in (12, 19, 24)
+                    for k in final
+                ):
+                    continue
+                final.append(ev)
+            filtered_events = final
 
         # Reconstruir PrettyMIDI con las notas filtradas
         new_midi = pretty_midi.PrettyMIDI()
@@ -188,9 +240,7 @@ class NotePostProcessor:
 
         instrument = pretty_midi.Instrument(program=program, is_drum=is_drum, name=name)
         for event in filtered_events:
-            raw_vel = event[3]
-            vel_127 = int(np.round(127 * raw_vel)) if raw_vel <= 1.0 else int(raw_vel)
-            vel_127 = max(1, min(127, vel_127))
+            vel_127 = _vel_to_127(event[3])
             note = pretty_midi.Note(
                 velocity=vel_127,
                 pitch=int(event[2]),
@@ -206,7 +256,10 @@ class NotePostProcessor:
     def __repr__(self) -> str:
         return (
             f"NotePostProcessor(name='{self.name}', pitch_range={self.pitch_range}, "
-            f"min_duration_sec={self.min_duration_sec}, min_velocity={self.min_velocity})"
+            f"min_duration_sec={self.min_duration_sec}, min_velocity={self.min_velocity}, "
+            f"relative_velocity_ratio={self.relative_velocity_ratio}, "
+            f"monophonic_window_sec={self.monophonic_window_sec}, "
+            f"remove_octave_harmonics={self.remove_octave_harmonics})"
         )
 
 
@@ -349,6 +402,27 @@ def get_note_pipeline(inst_class: str) -> Optional[NotePostProcessor]:
     )
 
 
+def get_tuned_note_pipeline(inst_class: str) -> Optional[NotePostProcessor]:
+    """
+    Preset Post-DSP calibrado en el Hito 3 (notebook 02) manteniendo intacto el
+    preset base congelado de ``get_note_pipeline``.
+    """
+    cls_lower = inst_class.lower()
+
+    if "bass" in cls_lower:
+        return NotePostProcessor(
+            pitch_range=(28, 55),               # E1 a G3 (GT BabySlakh en [35, 52])
+            min_duration_sec=0.05,              # No cortar notas cortas reales (<156 ms)
+            min_velocity=42,                    # Piso mínimo MIDI
+            relative_velocity_ratio=0.50,       # Podar notas bajo el 50 % del pico
+            monophonic_window_sec=0.05,         # Bajo monofónico en ventana de ataque
+            remove_octave_harmonics=True,       # Quitar armónicos (+12/+19/+24) solapados
+            name=f"{inst_class}_PostDSP_v2",
+        )
+
+    return get_note_pipeline(inst_class)
+
+
 def create_instrument_pipeline(
     inst_class: str,
     enable_pre: bool = True,
@@ -410,6 +484,8 @@ class BasicPitchTranscriber:
         pipeline: Optional[TranscriptionPipeline] = None,
         audio_preprocessor: Optional[AudioPreProcessor] = None,
         note_postprocessor: Optional[NotePostProcessor] = None,
+        onset_threshold: Optional[float] = None,
+        frame_threshold: Optional[float] = None,
     ) -> Dict[str, any]:
         """
         Ejecuta el flujo completo de transcripción:
@@ -425,6 +501,8 @@ class BasicPitchTranscriber:
             pipeline: Instancia de TranscriptionPipeline opcional.
             audio_preprocessor: Preprocesador de audio explícito (sobrescribe pipeline si se provee).
             note_postprocessor: Postprocesador de notas explícito (sobrescribe pipeline si se provee).
+            onset_threshold: Umbral de onset opcional para Basic Pitch (default 0.5).
+            frame_threshold: Umbral de frame opcional para Basic Pitch (default 0.3).
 
         Returns:
             Dict con:
@@ -463,6 +541,11 @@ class BasicPitchTranscriber:
         # Si hubo pre-procesamiento de audio o la entrada era un np.ndarray,
         # escribimos un WAV temporal para Basic Pitch predict()
         temp_wav_path = None
+        predict_kwargs = {}
+        if onset_threshold is not None:
+            predict_kwargs["onset_threshold"] = onset_threshold
+        if frame_threshold is not None:
+            predict_kwargs["frame_threshold"] = frame_threshold
         try:
             if pre_proc is not None or audio_path is None:
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
@@ -475,6 +558,7 @@ class BasicPitchTranscriber:
             model_output, raw_midi, raw_note_events = predict(
                 inference_audio_path,
                 model_or_model_path=self.model,
+                **predict_kwargs,
             )
         finally:
             if temp_wav_path and os.path.exists(temp_wav_path):
