@@ -290,3 +290,117 @@ def audit_post_dsp(tg: TrackGroup, transcriptions: dict, post_processor) -> list
                 "motivo": post_reason(offset - onset, int(pitch), vel_127, post_processor),
             })
     return rows
+
+
+def midi_to_note_events(midi) -> list[tuple[float, float, int, float, None]]:
+    """Convierte notas de un ``PrettyMIDI`` en tuplas compatibles con ``NotePostProcessor``."""
+    events = []
+    for instrument in midi.instruments:
+        if instrument.is_drum:
+            continue
+        for note in instrument.notes:
+            events.append((float(note.start), float(note.end), int(note.pitch), float(note.velocity) / 127.0, None))
+    events.sort(key=lambda e: (e[0], e[2]))
+    return events
+
+
+def reevaluate_post_from_midis(
+    groups: Iterable[TrackGroup],
+    midi_dir: Union[str, Path],
+    post_processor,
+    start: float = 0.0,
+    duration: float = 30.0,
+    model: str = "htdemucs",
+    out_midi_dir: Optional[Union[str, Path]] = None,
+) -> list[dict]:
+    """Re-evalúa las 4 condiciones del 2×2 aplicando ``post_processor`` a los MIDI crudos ya guardados."""
+    import pretty_midi
+
+    from .benchmark import evaluate_prediction, load_reference_midis, transpose_midi
+
+    midi_dir = Path(midi_dir)
+    rows = []
+    for tg in groups:
+        if not tg.evaluable:
+            continue
+        raw_midi = pretty_midi.PrettyMIDI(str(midi_dir / f"{tg.track_id}_{tg.group}_raw.mid"))
+        pre_midi = pretty_midi.PrettyMIDI(str(midi_dir / f"{tg.track_id}_{tg.group}_pre.mid"))
+
+        _, post_midi = post_processor.process(midi_to_note_events(raw_midi), base_midi=raw_midi)
+        _, prepost_midi = post_processor.process(midi_to_note_events(pre_midi), base_midi=pre_midi)
+        predictions = {"raw": raw_midi, "pre": pre_midi, "post": post_midi, "prepost": prepost_midi}
+
+        shift = reference_transpose(tg.group)
+        reference = load_reference_midis(tg.midi_paths, start=start, duration=duration)
+        if shift:
+            reference = transpose_midi(reference, shift)
+
+        for key, _, pre_on, post_on in CONDITIONS:
+            if out_midi_dir is not None:
+                Path(out_midi_dir).mkdir(parents=True, exist_ok=True)
+                predictions[key].write(str(Path(out_midi_dir) / f"{tg.track_id}_{tg.group}_{key}.mid"))
+            m = evaluate_prediction(reference, predictions[key], duration)
+            rows.append({
+                "track_id": tg.track_id, "grupo": tg.group, "stems_ref": "+".join(tg.stem_ids),
+                "inst_class": "+".join(sorted(set(tg.inst_classes))), "modelo_demucs": model,
+                "condicion": key, "pre_dsp": int(pre_on), "post_dsp": int(post_on),
+                "inicio_s": start, "duracion_s": round(duration, 3), "ref_transpose": shift,
+                **{k: m[k] for k in METRICS}, "n_ref": m["Notas GT"], "n_pred": m["Notas predichas"],
+                "estado": m["estado"],
+            })
+    return rows
+
+
+def collect_note_diagnostics(
+    groups: Iterable[TrackGroup],
+    midi_dir: Union[str, Path],
+    start: float = 0.0,
+    duration: float = 30.0,
+) -> dict:
+    """Recolecta distribuciones de GT, Verdaderos Positivos (TP) y Falsos Positivos (FP)."""
+    import mir_eval
+    import numpy as np
+    import pretty_midi
+
+    from .benchmark import ONSET_TOL, PITCH_TOL_CENTS, load_reference_midis, midi_to_intervals_and_pitches, transpose_midi
+
+    midi_dir = Path(midi_dir)
+    out = {
+        "gt_durs": [], "gt_pitches": [],
+        "raw": {"tp_vel": [], "fp_vel": [], "tp_dur": [], "fp_dur": [], "pitches": []},
+        "pre": {"tp_vel": [], "fp_vel": [], "tp_dur": [], "fp_dur": [], "pitches": []},
+    }
+    for tg in groups:
+        if not tg.evaluable:
+            continue
+        ref = load_reference_midis(tg.midi_paths, start=start, duration=duration)
+        shift = reference_transpose(tg.group)
+        if shift:
+            ref = transpose_midi(ref, shift)
+        for inst in ref.instruments:
+            for n in inst.notes:
+                out["gt_durs"].append(n.end - n.start)
+                out["gt_pitches"].append(n.pitch)
+
+        ref_int, ref_p = midi_to_intervals_and_pitches(ref)
+        for fuente in ("raw", "pre"):
+            mid = pretty_midi.PrettyMIDI(str(midi_dir / f"{tg.track_id}_{tg.group}_{fuente}.mid"))
+            notes = sorted(
+                (n.start, n.end, n.pitch, n.velocity)
+                for inst in mid.instruments if not inst.is_drum for n in inst.notes
+            )
+            out[fuente]["pitches"].extend(p for _, _, p, _ in notes)
+            if not notes or not len(ref_int):
+                continue
+            est_int = np.array([(s, e) for s, e, _, _ in notes])
+            est_p = np.array([pretty_midi.note_number_to_hz(p) for _, _, p, _ in notes])
+            matched = mir_eval.transcription.match_notes(
+                ref_int, ref_p, est_int, est_p,
+                onset_tolerance=ONSET_TOL, pitch_tolerance=PITCH_TOL_CENTS, offset_ratio=None,
+            )
+            matched_est = {j for _, j in matched}
+            for j, (s, e, _, v) in enumerate(notes):
+                bucket = "tp" if j in matched_est else "fp"
+                out[fuente][f"{bucket}_vel"].append(v)
+                out[fuente][f"{bucket}_dur"].append(e - s)
+    return out

@@ -16,7 +16,7 @@ import torch
 from src import (
     AudioArtifact, AudioPreProcessor, BasicPitchTranscriber, DemucsTranscriber,
     DSPVariant, NotePostProcessor, SeparationResult,
-    available_devices,
+    available_devices, get_tuned_note_pipeline,
 )
 
 
@@ -198,6 +198,20 @@ class BasicPitchTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 transcriber.transcribe(np.ones(100, dtype=np.float32))
         self.assertTrue(all(not path.exists() for path in paths))
+
+    def test_tuned_post_dsp_filters_weak_polyphonic_and_harmonic_ghosts(self):
+        post = get_tuned_note_pipeline("Bass")
+        events = [
+            (0.00, 0.60, 40, 100 / 127, None),  # Fundamental E2 fuerte -> queda
+            (0.01, 0.30, 52, 70 / 127, None),   # Octava simultánea (<50ms) -> se colapsa
+            (0.20, 0.45, 52, 65 / 127, None),   # Armónico +12 durante sustain -> se elimina
+            (1.00, 1.30, 43, 40 / 127, None),   # Nota débil (< 0.5*100 = 50) -> se elimina
+            (1.50, 1.80, 62, 90 / 127, None),   # Fuera de tesitura (> 55) -> se elimina
+            (2.00, 2.30, 45, 80 / 127, None),   # Fundamental A2 válida -> queda
+        ]
+        filtered, midi = post.process(events)
+        self.assertEqual([(round(e[0], 2), e[2]) for e in filtered], [(0.0, 40), (2.0, 45)])
+        self.assertEqual([n.pitch for n in midi.instruments[0].notes], [40, 45])
 
 
 if __name__ == "__main__":
