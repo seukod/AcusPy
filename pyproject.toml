@@ -7,7 +7,30 @@ authors = [
     { name = "Niik4466", email = "niikk4466@gmail.com" }
 ]
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    # Entorno de notebooks
+    "ipykernel",
+    "marimo>=0.25.1,<0.26",
+    "setuptools<80",
+
+    # Exploracion, visualizacion y procesamiento de audio
+    "numpy<2",
+    "scipy",
+    "librosa",
+    "soundfile",
+    "matplotlib",
+    "pyyaml",
+    "pretty_midi",
+    "pedalboard==0.9.21",
+    "pandas",
+
+    # Modelos de IA del pipeline
+    "basic-pitch",
+    "demucs",
+
+    # Evaluacion de transcripcion musical
+    "mir_eval",
+]
 
 [project.scripts]
 acuspy = "acuspy:main"
@@ -15,3 +38,26 @@ acuspy = "acuspy:main"
 [build-system]
 requires = ["uv_build>=0.12.5,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+package = false
+
+[tool.ruff.lint.per-file-ignores]
+"notebooks/**/*.py" = [
+    "B018",    # Expresiones sueltas al final de celda (output de Marimo)
+    "PLC0415", # Imports dentro de funciones (@app.cell)
+    "ANN",     # Anotaciones de tipo en @app.cell
+    "N803",    # Nombres de argumentos en mayúscula entre celdas
+    "N806",    # Variables en mayúscula dentro de celdas
+    "E501",    # Líneas largas (opcional)
+]
+
+[[tool.basedpyright.executionEnvironments]]
+root = "notebooks"
+reportUnusedExpression = false
+reportUnusedCallResult = false
+reportMissingParameterType = false
+reportUnknownParameterType = false
+reportUnknownVariableType = false
+reportUnknownMemberType = false
+reportUnknownArgumentType = false

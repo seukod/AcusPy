@@ -1,0 +1,36 @@
+{
+  "config": {
+    "grupo": "bass",
+    "modelo_demucs": "htdemucs",
+    "inicio_s": 0.0,
+    "duracion_s": 30.0
+  },
+  "dispositivo": "cpu",
+  "versiones": {
+    "demucs": "4.1.0",
+    "basic-pitch": "0.4.0",
+    "torch": "2.14.0"
+  },
+  "segundos_por_track": {
+    "Track00001": 10.0,
+    "Track00002": 7.23,
+    "Track00003": 6.44,
+    "Track00004": 17.27,
+    "Track00005": 12.08,
+    "Track00006": 11.72,
+    "Track00007": 11.9,
+    "Track00008": 12.39,
+    "Track00009": 13.18,
+    "Track00010": 12.66,
+    "Track00011": 13.11,
+    "Track00012": 12.74,
+    "Track00013": 13.08,
+    "Track00014": 12.63,
+    "Track00015": 12.84,
+    "Track00016": 15.99,
+    "Track00018": 18.31,
+    "Track00019": 16.71,
+    "Track00020": 16.53
+  },
+  "fecha": "2026-11-10T19:55:30+00:00"
+}

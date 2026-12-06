@@ -9,4 +9,8 @@ __pycache__/
 notebooks/__marimo__/
 outputs/07_demucs/
 runs/
-**/__marimo__/.
+**/__marimo__/
+
+# MIDI generados por el benchmark del Hito 3 (se regeneran; solo CSV, JSON y figuras se versionan)
+results/hito3/midi/
+results/hito3/midi_v2/

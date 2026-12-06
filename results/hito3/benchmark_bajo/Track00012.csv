@@ -1,0 +1,5 @@
+track_id,grupo,stems_ref,inst_class,modelo_demucs,condicion,pre_dsp,post_dsp,inicio_s,duracion_s,ref_transpose,P_no,R_no,F_no,P,R,F,Acc,n_ref,n_pred,estado
+Track00012,bass,S05+S10,Bass,htdemucs,raw,0,0,0.0,30.0,-12,0.058823529411764705,0.03225806451612903,0.041666666666666664,0.0,0.0,0.0,0.05168986083499006,31,17,ok
+Track00012,bass,S05+S10,Bass,htdemucs,pre,1,0,0.0,30.0,-12,0.0,0.0,0.0,0.0,0.0,0.0,0.0,31,0,ok
+Track00012,bass,S05+S10,Bass,htdemucs,post,0,1,0.0,30.0,-12,0.058823529411764705,0.03225806451612903,0.041666666666666664,0.0,0.0,0.0,0.05168986083499006,31,17,ok
+Track00012,bass,S05+S10,Bass,htdemucs,prepost,1,1,0.0,30.0,-12,0.0,0.0,0.0,0.0,0.0,0.0,0.0,31,0,ok
