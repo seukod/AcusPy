@@ -51,13 +51,17 @@ def _():
         DATA_DIR,
         NOTE_COLUMNS,
         POST_REASONS,
+        PROJECT_ROOT,
         RESULT_COLUMNS,
         RESULTS_DIR,
+        SR_TRANSCRIPTION,
         audit_post_dsp,
         collect_note_diagnostics,
         list_track_groups,
         read_rows,
+        reference_transpose,
         reevaluate_post_from_midis,
+        synthesize_midi_bass,
         transcribe_stem,
         write_rows,
     )
@@ -70,8 +74,10 @@ def _():
         DemucsTranscriber,
         NOTE_COLUMNS,
         POST_REASONS,
+        PROJECT_ROOT,
         RESULT_COLUMNS,
         RESULTS_DIR,
+        SR_TRANSCRIPTION,
         audit_post_dsp,
         available_devices,
         collect_note_diagnostics,
@@ -83,7 +89,9 @@ def _():
         np,
         plt,
         read_rows,
+        reference_transpose,
         reevaluate_post_from_midis,
+        synthesize_midi_bass,
         transcribe_stem,
         write_rows,
     )
@@ -100,6 +108,7 @@ def _(mo):
     1. **Audita** cuánto actúa el preset original v1 (`duracion`, `tesitura`, `velocidad`).
     2. **Analiza distribuciones reales** (GT vs Verdaderos Positivos vs Falsos Positivos) sobre los 19 tracks.
     3. **Propone y re-evalúa el Post-DSP v2** (calibrado sin *data leakage*) comparándolo contra v1.
+    4. **Permite escuchar** el antes (v1) vs después (v2) sobre el caso más notorio (`Track00015`).
     """)
     return
 
@@ -447,6 +456,165 @@ def _(
         fig_v2,
     ])
     return fig_v2, rows_v2
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md("""
+    ## 6 · Escucha comparativa: Post-DSP antiguo (v1) vs nuevo (v2)
+
+    Ejemplo directo sobre **`Track00015`** (`PRE + POST`):
+    - **Post-DSP v1 antiguo:** deja **54 notas** (`F_no = 0.698`) con armónicos agudos fantasma (`D3`, `A3`) encima del bajo.
+    - **Post-DSP v2 nuevo:** elimina las 24 notas fantasma y deja **30 notas** limpias (**`F_no = 0.968`**, `+0.270`).
+    """)
+    return
+
+
+@app.cell
+def _(evaluable_bass, mo):
+    _ids = [g.track_id for g in evaluable_bass]
+    _default = "Track00015" if "Track00015" in _ids else (_ids[0] if _ids else None)
+    demo_track_ui = mo.ui.dropdown(options=_ids, value=_default, label="Track de demostración")
+    demo_cond_ui = mo.ui.dropdown(
+        options={"PRE + POST (cadena completa)": "prepost", "Solo POST (sin Pre-DSP)": "post"},
+        value="PRE + POST (cadena completa)",
+        label="Condición a escuchar",
+    )
+    mo.hstack([demo_track_ui, demo_cond_ui], justify="start")
+    return demo_cond_ui, demo_track_ui
+
+
+@app.cell
+def _(
+    PROJECT_ROOT,
+    RESULTS_DIR,
+    SR_TRANSCRIPTION,
+    demo_cond_ui,
+    demo_track_ui,
+    evaluable_bass,
+    mo,
+    plt,
+    read_rows,
+    reference_transpose,
+    synthesize_midi_bass,
+):
+    import pretty_midi
+    import soundfile as sf
+
+    from src.benchmark import load_reference_midis, transpose_midi
+
+    mo.stop(
+        not demo_track_ui.value or not (RESULTS_DIR / "midi_v2").is_dir(),
+        mo.md("Ejecuta primero la celda 5 para generar `results/hito3/midi_v2/`."),
+    )
+    _tid = demo_track_ui.value
+    _cond = demo_cond_ui.value
+    _tg = next(g for g in evaluable_bass if g.track_id == _tid)
+
+    _ref = load_reference_midis(_tg.midi_paths, start=0.0, duration=30.0)
+    _shift = reference_transpose(_tg.group)
+    if _shift:
+        _ref = transpose_midi(_ref, _shift)
+
+    _m_v1 = pretty_midi.PrettyMIDI(str(RESULTS_DIR / "midi" / f"{_tid}_bass_{_cond}.mid"))
+    _m_v2 = pretty_midi.PrettyMIDI(str(RESULTS_DIR / "midi_v2" / f"{_tid}_bass_{_cond}.mid"))
+
+    _v2_keys = {
+        (round(n.start, 3), round(n.end, 3), n.pitch)
+        for inst in _m_v2.instruments for n in inst.notes
+    }
+    _removed_notes = [
+        _n
+        for _inst in _m_v1.instruments
+        for _n in _inst.notes
+        if (round(_n.start, 3), round(_n.end, 3), _n.pitch) not in _v2_keys
+    ]
+
+    _aud_v1 = synthesize_midi_bass(_m_v1, duration=30.0, sr=SR_TRANSCRIPTION)
+    _aud_v2 = synthesize_midi_bass(_m_v2, duration=30.0, sr=SR_TRANSCRIPTION)
+
+    # Guardar únicamente los 2 audios comparativos (antiguo vs nuevo)
+    _out_dir = PROJECT_ROOT / "outputs" / "demo_post_dsp"
+    _out_dir.mkdir(parents=True, exist_ok=True)
+    _wav_v1 = _out_dir / f"{_tid}_{_cond}_post_dsp_v1_antiguo.wav"
+    _wav_v2 = _out_dir / f"{_tid}_{_cond}_post_dsp_v2_nuevo.wav"
+    sf.write(_wav_v1, _aud_v1, SR_TRANSCRIPTION)
+    sf.write(_wav_v2, _aud_v2, SR_TRANSCRIPTION)
+
+    _r1 = next(
+        (r for r in read_rows(RESULTS_DIR / "benchmark_bajo.csv") if r["track_id"] == _tid and r["condicion"] == _cond),
+        None,
+    )
+    _r2 = next(
+        (r for r in read_rows(RESULTS_DIR / "benchmark_bajo_v2.csv") if r["track_id"] == _tid and r["condicion"] == _cond),
+        None,
+    )
+    _f1_txt = f"F_no = {_r1['F_no']:.3f}" if _r1 else ""
+    _f2_txt = f"F_no = {_r2['F_no']:.3f}" if _r2 else ""
+    _n_gt = sum(len(i.notes) for i in _ref.instruments)
+    _n_v1 = sum(len(i.notes) for i in _m_v1.instruments)
+    _n_v2 = sum(len(i.notes) for i in _m_v2.instruments)
+    _n_rem = len(_removed_notes)
+
+    _all_pitches = [
+        n.pitch
+        for m in (_ref, _m_v1, _m_v2)
+        for inst in m.instruments
+        for n in inst.notes
+    ]
+    _ymin = (min(_all_pitches) - 3) if _all_pitches else 28
+    _ymax = (max(_all_pitches) + 6) if _all_pitches else 68
+
+    fig_demo, (_ax_top, _ax_bot) = plt.subplots(2, 1, figsize=(11.5, 4.8), sharex=True, sharey=True)
+    for _ax in (_ax_top, _ax_bot):
+        for _inst in _ref.instruments:
+            for _n in _inst.notes:
+                _ax.broken_barh([(_n.start, _n.end - _n.start)], (_n.pitch - 0.42, 0.84),
+                                facecolors="none", edgecolors="#0b0b0b", linewidths=1.1, zorder=2)
+
+    for _inst in _m_v2.instruments:
+        for _n in _inst.notes:
+            _ax_top.broken_barh([(_n.start, _n.end - _n.start)], (_n.pitch - 0.32, 0.64),
+                                facecolors="#2a78d6", alpha=0.80, zorder=3)
+            _ax_bot.broken_barh([(_n.start, _n.end - _n.start)], (_n.pitch - 0.32, 0.64),
+                                facecolors="#2a78d6", alpha=0.85, zorder=3)
+    for _n in _removed_notes:
+        _ax_top.broken_barh([(_n.start, _n.end - _n.start)], (_n.pitch - 0.32, 0.64),
+                            facecolors="#c0392b", alpha=0.88, zorder=4)
+
+    _ax_top.plot([], [], color="#0b0b0b", linewidth=1.2, label="Ground Truth (borde negro)")
+    _ax_top.plot([], [], color="#2a78d6", linewidth=6, alpha=0.8, label="Notas conservadas")
+    _ax_top.plot([], [], color="#c0392b", linewidth=6, alpha=0.88, label=f"Fantasmas en v1 eliminados por v2 ({_n_rem})")
+    _ax_top.legend(frameon=False, loc="upper right", fontsize=8.5, ncol=3)
+    _ax_top.set(
+        title=f"{_tid} ({_cond}) · Post-DSP v1 antiguo: {_n_v1} notas ({_f1_txt})",
+        ylabel="Pitch MIDI",
+        ylim=(_ymin, _ymax),
+    )
+    _ax_bot.set(
+        title=f"{_tid} ({_cond}) · Post-DSP v2 nuevo: {_n_v2} notas ({_f2_txt}) vs GT ({_n_gt} notas)",
+        xlabel="Tiempo (s)",
+        ylabel="Pitch MIDI",
+        xlim=(0, 30),
+    )
+    for _ax in (_ax_top, _ax_bot):
+        _ax.spines[["top", "right"]].set_visible(False)
+        _ax.grid(axis="both", color="#e5e4df", linewidth=0.6)
+        _ax.set_axisbelow(True)
+    fig_demo.tight_layout()
+    fig_demo.savefig(RESULTS_DIR / f"fig_demo_{_tid}_{_cond}_v1_vs_v2.png", dpi=180, bbox_inches="tight")
+    if mo.app_meta().mode == "script":
+        plt.close(fig_demo)
+
+    mo.vstack([
+        mo.md(f"Audios guardados en `{_out_dir.relative_to(PROJECT_ROOT)}/`:"),
+        mo.hstack([
+            mo.vstack([mo.md(f"**1. Post-DSP v1 antiguo** ({_n_v1} notas · {_f1_txt})"), mo.audio(_aud_v1, rate=SR_TRANSCRIPTION)]),
+            mo.vstack([mo.md(f"**2. Post-DSP v2 nuevo** ({_n_v2} notas · {_f2_txt})"), mo.audio(_aud_v2, rate=SR_TRANSCRIPTION)]),
+        ]),
+        fig_demo,
+    ])
+    return
 
 
 @app.cell(hide_code=True)

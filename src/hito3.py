@@ -404,3 +404,39 @@ def collect_note_diagnostics(
                 out[fuente][f"{bucket}_vel"].append(v)
                 out[fuente][f"{bucket}_dur"].append(e - s)
     return out
+
+
+def synthesize_midi_bass(midi, duration: float = 30.0, sr: int = SR_TRANSCRIPTION):
+    """Sintetiza un ``PrettyMIDI`` con timbre de bajo pulsado (audible en parlantes de laptop)."""
+    import numpy as np
+    import pretty_midi
+
+    n_samples = int(round(duration * sr))
+    audio = np.zeros(n_samples, dtype=np.float32)
+    for inst in midi.instruments:
+        if inst.is_drum:
+            continue
+        for note in inst.notes:
+            i0 = max(0, int(round(note.start * sr)))
+            i1 = min(n_samples, int(round(note.end * sr)))
+            if i1 <= i0:
+                continue
+            t = np.arange(i1 - i0, dtype=np.float32) / sr
+            f0 = float(pretty_midi.note_number_to_hz(note.pitch))
+            # Fundamental + 2º y 3er armónico suaves para que graves como D2 (73 Hz) se oigan claros
+            wave = (
+                1.00 * np.sin(2 * np.pi * f0 * t)
+                + 0.65 * np.sin(2 * np.pi * 2 * f0 * t)
+                + 0.30 * np.sin(2 * np.pi * 3 * f0 * t)
+            )
+            env = np.exp(-1.4 * t)
+            attack = min(len(t), max(1, int(0.008 * sr)))
+            release = min(len(t), max(1, int(0.020 * sr)))
+            env[:attack] *= np.linspace(0.0, 1.0, attack, dtype=np.float32)
+            env[-release:] *= np.linspace(1.0, 0.0, release, dtype=np.float32)
+            amp = (float(note.velocity) / 127.0) ** 0.85
+            audio[i0:i1] += amp * env * wave
+    peak = float(np.max(np.abs(audio)))
+    if peak > 0:
+        audio = (audio / peak * 0.85).astype(np.float32)
+    return audio
