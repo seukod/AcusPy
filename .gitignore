@@ -14,3 +14,7 @@ runs/
 # MIDI generados por el benchmark del Hito 3 (se regeneran; solo CSV, JSON y figuras se versionan)
 results/hito3/midi/
 results/hito3/midi_v2/
+
+AGENTS.md
+cache/
+notebooks/hito_03/resumen_metricas.py
